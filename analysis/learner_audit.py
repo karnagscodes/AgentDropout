@@ -90,31 +90,36 @@ def cross_run(prefix, label, exclude=()):
 L = cross_run("learner_gsm8k_", "GSM8K, shipped (4 steps)", exclude=("learner_gsm8k_long",))
 runs = L
 cross_run("learner_long16_", "GSM8K, 16 steps (TRAIN_BATCHES=16)")
-cross_run("learner_aqua_", "AQuA, shipped (2 steps)")
+cross_run("learner_aqua_", "AQuA, shipped (2 steps)", exclude=("learner_aqua_regonly",))
 
-# ------------------------------------------------------- 1b. regularizer-only
-reg = {t: load(t) for t in sorted(os.path.basename(d) for d in glob.glob(f"{ROOT}/instrument_logs/learner_regonly_*"))}
-reg = {t: r for t, r in reg.items() if r and completed(t)}
-if reg:
-    print("=== 1b. What does the regularizer alone do to the usable edges? ===")
+# ------------------------------------------------- 1b. regularizer-only, per dataset
+def regonly_block(prefix, label):
+    reg = {t: load(t) for t in sorted(os.path.basename(d) for d in glob.glob(f"{ROOT}/instrument_logs/{prefix}*"))}
+    reg = {t: r for t, r in reg.items() if r and completed(t)}
+    if not reg:
+        return
+    print(f"=== 1b. {label}: what does the regularizer alone do to the usable edges? ===")
     Lr = {t: final_state(r) for t, r in reg.items()}
     mv = sampleable_mask(next(iter(reg.values())))
     for t, v in Lr.items():
         print(f"  {t}: usable-edge spread (max-min) = {v[mv].max()-v[mv].min():.1e} at {v[mv].mean():+.4f} | self-loops {v[~mv].mean():+.4f}")
     print(f"  mean reward in regonly runs: {np.mean([x['mean_reward'] for r in reg.values() for x in r]):.3f} (should be 0.0)")
     if max(v[mv].max() - v[mv].min() for v in Lr.values()) < 1e-4:
-        print("  -> the regularizer gives every usable edge the SAME logit: a constant offset that cannot")
-        print("     create, remove or reorder any ranking among usable edges. A rank correlation against it")
-        print("     would only rank floating-point noise, so none is reported. Its one differential effect is")
-        print("     on the self-loops, which the fixed topology pre-masks before training.")
-        print("  -> so every difference among usable-edge logits in the shipped runs comes from the REINFORCE")
-        print("     term, and Section 1 is the direct test of whether that term is reproducible.")
-    elif runs:
-        def _mr(A, B, same):
-            pr = [(a, b) for a in A for b in B if (a < b if same else True)]
-            return np.mean([spearmanr(A[a][mv], B[b][mv])[0] for a, b in pr]) if pr else float("nan")
-        print(f"  regularizer discriminates edges -> shipped vs shipped {_mr(L, L, True):+.3f}, shipped vs regonly {_mr(L, Lr, False):+.3f}")
+        print("  -> constant offset on usable edges: the regularizer cannot create, remove or reorder any")
+        print("     ranking among them; all usable-edge differences in shipped runs come from the reward term.")
+    else:
+        print("  -> the regularizer DISCRIMINATES usable edges here (nuclear norm couples entries once they")
+        print("     diverge). Shipped-vs-regonly rank correlation is then meaningful; computing it:")
+        shipped = {t: final_state(load(t)) for t in sorted(os.path.basename(d) for d in glob.glob(f"{ROOT}/instrument_logs/{prefix.replace('_regonly','')}*"))
+                   if completed(t) and "regonly" not in t}
+        if len(shipped) >= 2:
+            ss = np.mean([spearmanr(shipped[a][mv], shipped[b][mv])[0] for a, b in itertools.combinations(shipped, 2)])
+            sr = np.mean([spearmanr(shipped[a][mv], Lr[b][mv])[0] for a in shipped for b in Lr])
+            print(f"     shipped vs shipped {ss:+.3f}   shipped vs regonly {sr:+.3f}   (close => reward added nothing)")
     print()
+
+regonly_block("learner_regonly_", "GSM8K")
+regonly_block("learner_aqua_regonly_", "AQuA")
 
 # ------------------------------------------------------------ 2. HumanEval
 he = {t: load(t) for t in sorted(os.path.basename(d) for d in glob.glob(f"{ROOT}/instrument_logs/learner_humaneval_*"))}
