@@ -164,3 +164,32 @@ if ctl:
         print(f"  Fisher-combined p over all ranks (uniform-rank null) = {combine_pvalues(pvals, method='fisher')[1]:.2e}")
     print("  <- prediction: the rewarded edge climbs clear of the rest. If it does across runs and across")
     print("     different target edges, the optimizer works and the nulls in (1) are about the signal.")
+
+# ------------------------------------------------ 4. Second backbone (WEAK=<model name>)
+# Runs produced by `WEAK=<model> ./experiments/learner_audit.sh weak_all` are tagged
+# learner_<model>_{1..5}, learner_<model>_regonly_1, learner_<model>_control_edge1.
+W = os.environ.get("WEAK")
+if W:
+    print(f"#################### second backbone: {W} ####################")
+    cross_run(f"learner_{W}_", f"GSM8K, shipped (4 steps), backbone {W}",
+              exclude=(f"learner_{W}_regonly", f"learner_{W}_control"))
+    regonly_block(f"learner_{W}_regonly_", f"GSM8K, backbone {W}")
+    ctl_w = {os.path.basename(d): None for d in sorted(glob.glob(f"{ROOT}/instrument_logs/learner_{W}_control_edge*"))}
+    ctl_w = {t: load(t) for t in ctl_w if completed(t)}
+    ctl_w = {t: r for t, r in ctl_w.items() if r}
+    if ctl_w:
+        print(f"=== 3. Positive control on {W} ({len(ctl_w)} completed runs) ===")
+        Rw = final_state(load(f"learner_{W}_regonly_1")) if completed(f"learner_{W}_regonly_1") else None
+        for t, r in ctl_w.items():
+            k = int(r[-1].get("synthetic_reward_edge"))
+            F = final_state(r); sm = sampleable_mask(r); K = int(sm.sum()); N = int(round(len(F) ** 0.5))
+            order = [i for i in np.argsort(-F) if sm[i]]
+            rank = order.index(k) + 1
+            nxt = F[order[1]] if order[0] == k else F[order[0]]
+            line = f"  {t}: edge {k} ({k//N}->{k%N}) final {F[k]:+.3f}, rank {rank}/{K}, margin {F[k]-nxt:+.3f}"
+            if Rw is not None:
+                d = F - Rw; oth = d[sm & (np.arange(len(d)) != k)]
+                line += f" | reward-attributable {d[k]:+.3f} vs others max {oth.max():+.3f}"
+            print(line)
+        print("  <- prediction: rank 1 (the optimizer does not depend on the backbone).")
+        print()

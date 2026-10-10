@@ -46,16 +46,37 @@ prepare () {   # $1 = tag
 # 101 on the 100-row eval file => 0 eval batches => eval skipped. The learner experiment
 # needs only the training logits; skipping eval cuts each run from ~1,220 to ~320
 # requests, which is what makes the whole thing fit under a 10k requests/day cap.
+# LLM=<model> overrides the backbone (default gpt-4o-mini). DRY=1 prints the command and exits.
 gsm8k_train () {   # $1 = tag   $2 = eval dataset (default eval100)   $3 = eval batch size (default 101 = skip eval)
+  local model=${LLM:-gpt-4o-mini}
+  if [[ -n "$DRY" ]]; then echo "DRY  $1  model=$model  TRAIN_BATCHES=${TRAIN_BATCHES:-4} ZERO_REWARD=${ZERO_REWARD:-} SYNTHETIC_REWARD_EDGE=${SYNTHETIC_REWARD_EDGE:-} NO_REG=${NO_REG:-}  eval_batch=${3:-101}"; return 0; fi
   prepare "$1" || return 0
-  echo "### START $1  $(date +%T)  eval_batch=${3:-101}"
+  echo "### START $1  $(date +%T)  model=$model  eval_batch=${3:-101}"
   INSTRUMENT_DIR=instrument_logs/$1 $PY experiments/run_gsm8k.py \
     --dataset_json ${2:-datasets/gsm8k/gsm8k_eval100.jsonl} --mode FullConnected --batch_size ${3:-101} \
-    --num_rounds 2 --agent_names MathSolver --agent_nums 4 --llm_name gpt-4o-mini --domain gsm8k \
+    --num_rounds 2 --agent_names MathSolver --agent_nums 4 --llm_name $model --domain gsm8k \
     --optimized_spatial --optimized_temporal \
     > instrument_logs/$1.stdout 2>&1
   touch "instrument_logs/$1/.done"
   echo "### DONE  $1  $(date +%T)  steps_logged=$(wc -l < instrument_logs/$1/logits.jsonl)"
+}
+
+# GSM8K ACCURACY (not the learner): the shipped 100-question eval, batch 5, no training.
+# $2 = sas | mas.  sas = DirectAnswer, 1 round, 1 agent (+ decision node): ~200 requests.
+#                  mas = FullConnected, 2 rounds, 4 agents: ~900 requests.
+gsm8k_acc () {   # $1 = tag   $2 = sas|mas
+  local model=${LLM:-gpt-4o-mini}
+  local mode rounds nums
+  if [[ "$2" == sas ]]; then mode=DirectAnswer; rounds=1; nums=1; else mode=FullConnected; rounds=2; nums=4; fi
+  if [[ -n "$DRY" ]]; then echo "DRY  $1  model=$model  mode=$mode rounds=$rounds agents=$nums  (accuracy, 100 q)"; return 0; fi
+  prepare "$1" || return 0
+  echo "### START $1  $(date +%T)  model=$model  (gsm8k accuracy, $mode)"
+  INSTRUMENT_DIR=instrument_logs/$1 $PY experiments/run_gsm8k.py \
+    --dataset_json datasets/gsm8k/gsm8k_eval100.jsonl --mode $mode --batch_size 5 \
+    --num_rounds $rounds --agent_names MathSolver --agent_nums $nums --llm_name $model --domain gsm8k \
+    > instrument_logs/$1.stdout 2>&1
+  touch "instrument_logs/$1/.done"
+  echo "### DONE  $1  $(date +%T)  $(grep -o 'Accuracy.*' instrument_logs/$1.stdout | tail -1)"
 }
 
 humaneval_train () {
@@ -153,6 +174,30 @@ case "${1:-all}" in
   long16_more)
     for i in 4 5 6; do TRAIN_BATCHES=16 gsm8k_train learner_long16_$i; done ;;
   long16_followup) $0 long16_noreg && $0 long16_more ;;
+  gsm8k_acc_reps)
+    # Replicates for the GSM8K accuracy / mechanism numbers (currently one run per arm):
+    # two more MAS draws and two more SAS draws, gpt-4o-mini, ~2,200 requests. Tags avoid
+    # the learner_ prefix so analysis/learner_audit.py never picks them up.
+    gsm8k_acc acc_gsm8k_mas_2 mas; gsm8k_acc acc_gsm8k_mas_3 mas
+    gsm8k_acc acc_gsm8k_sas_2 sas; gsm8k_acc acc_gsm8k_sas_3 sas ;;
+  weak_acc)
+    # Second backbone, accuracy first: does the committee beat one agent at this model?
+    # Requires WEAK=<model name>. ~1,100 requests.
+    : ${WEAK:?set WEAK=<model>, e.g. WEAK=gpt-4.1-nano}
+    LLM=$WEAK gsm8k_acc acc_${WEAK}_sas_1 sas
+    LLM=$WEAK gsm8k_acc acc_${WEAK}_mas_1 mas ;;
+  weak_learner)
+    # Second backbone, learner: 5 shipped + 1 regularizer-only + 1 positive control. ~2,500.
+    # Analyse with WEAK=<model> python analysis/learner_audit.py
+    : ${WEAK:?set WEAK=<model>, e.g. WEAK=gpt-4.1-nano}
+    for i in 1 2 3 4 5; do LLM=$WEAK gsm8k_train learner_${WEAK}_$i; done
+    LLM=$WEAK ZERO_REWARD=1 gsm8k_train learner_${WEAK}_regonly_1
+    LLM=$WEAK SYNTHETIC_REWARD_EDGE=1 gsm8k_train learner_${WEAK}_control_edge1 ;;
+  weak_all) $0 weak_acc && $0 weak_learner ;;
+  long64)
+    # Optional dose-response point: one 64-step run (prunes at 61 and 63), ~5,800 requests.
+    # Single run => descriptive only (logit trajectory, within-run persistence). Pre-registered in notes/10.
+    TRAIN_BATCHES=64 gsm8k_train learner_long64_1 ;;
   control)
     # Experiment 3: positive control. Reward = 1 iff potential spatial edge 1
     # (node0 -> node1, always sampleable) was on. Prediction: logit[1] climbs,
@@ -163,6 +208,6 @@ case "${1:-all}" in
     for i in 1 2 3;     do ZERO_REWARD=1 gsm8k_train learner_regonly_$i; done
     for i in 1 2;       do humaneval_train learner_humaneval_$i; done
     SYNTHETIC_REWARD_EDGE=1 gsm8k_train learner_control_edge1 ;;
-  *) echo "usage: $0 {smoke|gsm8k|regonly|humaneval|control|control_more|control_alt|gsm8k_more|tier1|aqua_mas|aqua_learner|long16|aqua_regonly|aqua_more|aqua_followup|long16_noreg|long16_more|long16_followup|all}"; exit 1 ;;
+  *) echo "usage: $0 {smoke|gsm8k|regonly|humaneval|control|control_more|control_alt|gsm8k_more|tier1|aqua_mas|aqua_learner|long16|aqua_regonly|aqua_more|aqua_followup|long16_noreg|long16_more|long16_followup|gsm8k_acc_reps|weak_acc|weak_learner|weak_all|long64|all}   [LLM=<model>] [WEAK=<model>] [DRY=1]"; exit 1 ;;
 esac
 echo "### COMPLETE $(date +%T)"
