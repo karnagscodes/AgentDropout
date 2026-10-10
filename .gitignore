@@ -2,3 +2,6 @@ instrument_logs/**/*.jsonl
 .env
 __pycache__/
 datasets/*/
+instrument_logs/*/*
+instrument_logs/*
+result/*

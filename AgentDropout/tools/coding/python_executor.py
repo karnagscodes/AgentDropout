@@ -20,9 +20,10 @@ def get_call_str(assert_statement: str) -> str:
 
 def get_output(func: str, assert_statement: str, timeout: int = 5) -> str:
     try:
-        exec(f"from typing import *\n{func}", globals())
+        ns = {}
+        exec(f"from typing import *\n{func}", ns)
         func_call = get_call_str(assert_statement)
-        output = function_with_timeout(eval, (func_call, globals()), timeout)
+        output = function_with_timeout(eval, (func_call, ns), timeout)
         return output
     except TimeoutError:
         return "TIMEOUT"
@@ -56,7 +57,7 @@ class PyExecutor(Executor):
         num_tests = len(func_test_list)
         for i in range(num_tests):
             try:
-                function_with_timeout(exec, (func_test_list[i], globals()), timeout)
+                function_with_timeout(exec, (func_test_list[i], {}), timeout)
                 success_tests.append(tests[i])
             except Exception:
                 output = get_output(func, tests[i], timeout=timeout)
@@ -83,7 +84,7 @@ class PyExecutor(Executor):
 check({name})
     """
         try:
-            function_with_timeout(exec, (code, globals()), timeout)
+            function_with_timeout(exec, (code, {}), timeout)
             return True
         except Exception:
             return False

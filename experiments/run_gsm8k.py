@@ -21,6 +21,13 @@ from AgentDropout.utils.globals import Time
 from AgentDropout.utils.globals import Cost, PromptTokens, CompletionTokens
 from AgentDropout.utils.utils import nuclear_norm,frobenius_norm
 from datasets.gsm8k_dataset import gsm_data_process,gsm_get_predict,svamp_data_process, multiarith_data_process
+from AgentDropout.utils import instrument
+# Learner-audit condition (4 Oct 2026). The shipped phase-2 loop is hardcoded to 4 batches,
+# with pruning at batches 1 and 3 and the optimized->fixed flip after batch 3. TRAIN_BATCHES=N
+# extends the loop to N batches; pruning moves to the LAST four (N-3, N-1) so all edges train
+# for the full duration before anything is removed -- the design most favourable to the
+# method. N=4 (default) reproduces the shipped behaviour exactly.
+_N_TRAIN = int(os.environ.get("TRAIN_BATCHES", "4"))
 from datasets.aqua_dataset import aqua_data_process,aqua_get_predict
 from AgentDropout.utils.globals import PromptTokens, CompletionTokens
 from AgentDropout.agents.agent_registry import AgentRegistry
@@ -118,6 +125,7 @@ async def main():
             print(f"Train batch {i_batch}",80*'-')
             start_ts = time.time()
             answer_log_probs = []
+            realized_graphs = []
             answers = []
             add_losses = []
             
@@ -160,6 +168,7 @@ async def main():
                 answer = record["answer"]
                 answers.append(answer)
                 input_dict = {"task": task}
+                realized_graphs.append(realized_graph)
                 answer_log_probs.append(asyncio.create_task(realized_graph.arun(input_dict,args.num_rounds,skip=True)))
                 add_losses.append(add_loss)
                 
@@ -169,13 +178,13 @@ async def main():
             utilities: List[float] = []
             data = load_result(result_file)
             
-            for task, answer, log_prob, add_loss, true_answer in zip(current_batch, raw_answers, log_probs, add_losses, answers):
+            for task, answer, log_prob, add_loss, true_answer , rg in zip(current_batch, raw_answers, log_probs, add_losses, answers, realized_graphs):
                 predict_answer = gsm_get_predict(answer[0])
                 is_solved = float(predict_answer)==float(true_answer)
                 total_solved = total_solved + is_solved
                 total_executed = total_executed + 1
                 accuracy = total_solved/ total_executed
-                utility = is_solved
+                utility = instrument.synthetic_utility(rg, is_solved)
                 utilities.append(utility)
                 single_loss = -log_prob * utility
                 loss_list.append(single_loss+add_loss)
@@ -199,6 +208,7 @@ async def main():
             optimizer.zero_grad()
             total_loss.backward()
             optimizer.step()
+            instrument.dump_logits(graph, 'phase1', i_batch, utilities)
             if not graph.diff:
                 spatial_probs = torch.sigmoid(graph.spatial_logits_1)
                 temporal_probs = torch.sigmoid(graph.temporal_logits_1)
@@ -243,10 +253,11 @@ async def main():
     if args.optimized_temporal or args.optimized_spatial:
         graph.optimized_spatial=True
         graph.optimized_temporal=True
-        for i_batch in range(4):
+        for i_batch in range(_N_TRAIN):
             print(f"Train batch {i_batch}",80*'-')
             start_ts = time.time()
             answer_log_probs = []
+            realized_graphs = []
             answers = []
             add_losses = []
             
@@ -291,6 +302,7 @@ async def main():
                 answer = record["answer"]
                 answers.append(answer)
                 input_dict = {"task": task}
+                realized_graphs.append(realized_graph)
                 answer_log_probs.append(asyncio.create_task(realized_graph.arun(input_dict,args.num_rounds)))
                 add_losses.append(add_loss)
                 
@@ -300,13 +312,13 @@ async def main():
             utilities: List[float] = []
             data = load_result(result_file)
             
-            for task, answer, log_prob, add_loss, true_answer in zip(current_batch, raw_answers, log_probs, add_losses, answers):
+            for task, answer, log_prob, add_loss, true_answer , rg in zip(current_batch, raw_answers, log_probs, add_losses, answers, realized_graphs):
                 predict_answer = gsm_get_predict(answer[0])
                 is_solved = float(predict_answer)==float(true_answer)
                 total_solved = total_solved + is_solved
                 total_executed = total_executed + 1
                 accuracy = total_solved/ total_executed
-                utility = is_solved
+                utility = instrument.synthetic_utility(rg, is_solved)
                 utilities.append(utility)
                 single_loss = -log_prob * utility
                 loss_list.append(single_loss+add_loss)
@@ -331,6 +343,7 @@ async def main():
                 optimizer.zero_grad()
                 total_loss.backward()
                 optimizer.step()
+                instrument.dump_logits(graph, 'phase2', i_batch, utilities)
             if not graph.diff:
                 spatial_probs = torch.sigmoid(graph.spatial_logits)
                 temporal_probs = torch.sigmoid(graph.temporal_logits)
@@ -351,7 +364,7 @@ async def main():
             print("Spatial masks:", graph.spatial_masks)
             print("Temporal logits:", graph.temporal_masks)
             
-            if (i_batch+1)%2 == 0 and i_batch < 4 and (args.optimized_spatial or args.optimized_temporal):
+            if (i_batch+1)%2 == 0 and i_batch >= _N_TRAIN-4 and i_batch < _N_TRAIN and (args.optimized_spatial or args.optimized_temporal):
                 if not graph.diff:
                     spatial_masks, temporal_masks = graph.update_masks(args.pruning_rate)
                 else:
@@ -364,7 +377,8 @@ async def main():
                 else:
                     print("spatial sparsity:",spatial_masks[0].sum()/spatial_masks[0].numel())
                     print("temporal sparsity:",temporal_masks[0].sum()/temporal_masks[0].numel())
-            if i_batch+1 == 4:
+            instrument.dump_logits(graph, 'phase2_postprune', i_batch, utilities)
+            if i_batch+1 == _N_TRAIN:
                 args.optimized_spatial = False
                 args.optimized_temporal = False
             print(f"Cost {Cost.instance().value}")

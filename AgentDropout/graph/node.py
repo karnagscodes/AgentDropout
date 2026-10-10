@@ -124,7 +124,11 @@ class Node(ABC):
                     continue
                 else:
                     predecessor_output = predecessor_outputs
-                spatial_info[predecessor.id] = {"role":predecessor.role,"output":predecessor_output}
+                # Oracle hook: one place that governs every edge in the graph,
+                # including the ones feeding the decision node.
+                spatial_info[predecessor.id] = {"role":predecessor.role,
+                                          "output":instrument.compress(predecessor_output),
+                                          "output_raw":predecessor_output}
 
         return spatial_info
 
@@ -139,7 +143,11 @@ class Node(ABC):
                     continue
                 else:
                     predecessor_output = predecessor_outputs
-                temporal_info[predecessor.id] = {"role":predecessor.role,"output":predecessor_output}
+                # Oracle hook: one place that governs every edge in the graph,
+                # including the ones feeding the decision node.
+                temporal_info[predecessor.id] = {"role":predecessor.role,
+                                          "output":instrument.compress(predecessor_output),
+                                          "output_raw":predecessor_output}
         
         return temporal_info
     
@@ -190,6 +198,7 @@ class Node(ABC):
                                    error=repr(exc))
                     continue
                 output = meta.get("output", "") if isinstance(meta, dict) else ""
+                raw = meta.get("output_raw", output) if isinstance(meta, dict) else output
                 instrument.log(
                     "edges",
                     edge_type=kind,
@@ -200,7 +209,8 @@ class Node(ABC):
                     receiver_role=self.role,
                     rendered_segment_tokens=with_one - base,
                     sender_output_tokens=instrument.count_tokens(output),
-                    sender_output=output,
+                    sender_output_tokens_raw=instrument.count_tokens(raw),
+                    sender_output=raw,
                 )
 
         instrument.log(

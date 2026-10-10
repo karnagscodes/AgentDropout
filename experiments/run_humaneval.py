@@ -21,6 +21,7 @@ from AgentDropout.utils.globals import Time
 from AgentDropout.utils.const import AgentPrune_ROOT
 from AgentDropout.utils.globals import Cost, PromptTokens, CompletionTokens
 from AgentDropout.utils.utils import nuclear_norm,frobenius_norm
+from AgentDropout.utils import instrument
 
 def load_result(result_file):
     if not result_file.exists():
@@ -111,6 +112,7 @@ async def main():
             print(f"dec Batch {i_batch}",80*'-')
             start_ts = time.time()
             answer_log_probs = []
+            realized_graphs = []
             tests = []
             add_losses = []        
             current_batch = dataloader(dataset,20,i_batch)
@@ -151,6 +153,7 @@ async def main():
                 test = record["test"]
                 tests.append(test)
                 input_dict = {"task": task}
+                realized_graphs.append(realized_graph)
                 answer_log_probs.append(asyncio.create_task(realized_graph.arun(input_dict,args.num_rounds,skip=True)))
                 add_losses.append(add_loss)
                 
@@ -160,7 +163,7 @@ async def main():
             utilities: List[float] = []
             data = load_result(result_file)
                 
-            for task, answer, log_prob, add_loss, test in zip(current_batch, raw_answers, log_probs, add_losses, tests):
+            for task, answer, log_prob, add_loss, test , rg in zip(current_batch, raw_answers, log_probs, add_losses, tests, realized_graphs):
                 if not isinstance(answer,list):
                     raise TypeError(f"Expected a list for the answer, but got {type(answer).__name__}")
                 answer = answer[0].lstrip("```python\n").rstrip("\n```")
@@ -168,7 +171,7 @@ async def main():
                 total_solved = total_solved + is_solved
                 total_executed = total_executed + 1
                 accuracy = total_solved/ total_executed
-                utility = is_solved
+                utility = instrument.synthetic_utility(rg, is_solved)
                 utilities.append(utility)
                 single_loss = -log_prob * utility
                 loss_list.append(single_loss+add_loss)
@@ -190,6 +193,7 @@ async def main():
             optimizer.zero_grad()
             total_loss.backward()
             optimizer.step()
+            instrument.dump_logits(graph, 'phase1', i_batch, utilities)
             if not graph.diff:
                 spatial_probs = torch.sigmoid(graph.spatial_logits_1)
                 temporal_probs = torch.sigmoid(graph.temporal_logits_1)
@@ -240,6 +244,7 @@ async def main():
             print(f"train Batch {i_batch}",80*'-')
             start_ts = time.time()
             answer_log_probs = []
+            realized_graphs = []
             tests = []
             add_losses = []        
             current_batch = dataloader(dataset,10,i_batch)
@@ -280,6 +285,7 @@ async def main():
                 test = record["test"]
                 tests.append(test)
                 input_dict = {"task": task}
+                realized_graphs.append(realized_graph)
                 answer_log_probs.append(asyncio.create_task(realized_graph.arun(input_dict,args.num_rounds)))
                 add_losses.append(add_loss)
                 
@@ -289,7 +295,7 @@ async def main():
             utilities: List[float] = []
             data = load_result(result_file)
                 
-            for task, answer, log_prob, add_loss, test in zip(current_batch, raw_answers, log_probs, add_losses, tests):
+            for task, answer, log_prob, add_loss, test , rg in zip(current_batch, raw_answers, log_probs, add_losses, tests, realized_graphs):
                 if not isinstance(answer,list):
                     raise TypeError(f"Expected a list for the answer, but got {type(answer).__name__}")
                 answer = answer[0].lstrip("```python\n").rstrip("\n```")
@@ -297,7 +303,7 @@ async def main():
                 total_solved = total_solved + is_solved
                 total_executed = total_executed + 1
                 accuracy = total_solved/ total_executed
-                utility = is_solved
+                utility = instrument.synthetic_utility(rg, is_solved)
                 utilities.append(utility)
                 single_loss = -log_prob * utility
                 loss_list.append(single_loss+add_loss)
@@ -319,6 +325,7 @@ async def main():
             optimizer.zero_grad()
             total_loss.backward()
             optimizer.step()
+            instrument.dump_logits(graph, 'phase2', i_batch, utilities)
             if not graph.diff:
                 spatial_probs = torch.sigmoid(graph.spatial_logits)
                 temporal_probs = torch.sigmoid(graph.temporal_logits)
@@ -350,6 +357,7 @@ async def main():
                 else:
                     print("spatial sparsity:",spatial_masks[0].sum()/spatial_masks[0].numel())
                     print("temporal sparsity:",temporal_masks[0].sum()/temporal_masks[0].numel())
+            instrument.dump_logits(graph, 'phase2_postprune', i_batch, utilities)
             if i_batch+1 == args.num_iterations:
                 args.optimized_spatial = False
                 args.optimized_temporal = False
@@ -402,7 +410,10 @@ async def main():
             add_loss = loss_s + loss_t + F.relu(frob_loss_s - args.delta) + F.relu(frob_loss_t - args.delta)
             
             task = record["prompt"]
-            test = record["test"]
+            # HumanEval's test field DEFINES check(candidate) but never calls it.
+            # Executing answer+test therefore only proves the code parses, and any
+            # syntactically valid answer scores as correct. Append the call.
+            test = record["test"] + f"\ncheck({record['entry_point']})\n"
             tests.append(test)
             input_dict = {"task": task}
             answer_log_probs.append(asyncio.create_task(realized_graph.arun(input_dict,args.num_rounds)))

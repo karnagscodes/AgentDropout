@@ -22,6 +22,7 @@ from AgentDropout.utils.globals import Cost, PromptTokens, CompletionTokens
 from AgentDropout.utils.utils import nuclear_norm,frobenius_norm
 from datasets.aqua_dataset import aqua_data_process,aqua_get_predict
 from datasets.gsm8k_dataset import gsm_data_process,svamp_data_process,multiarith_data_process,gsm_get_predict
+from AgentDropout.utils import instrument
 from AgentDropout.utils.globals import PromptTokens, CompletionTokens
 from AgentDropout.agents.agent_registry import AgentRegistry
 
@@ -119,6 +120,7 @@ async def main():
             print(f"Train batch {i_batch}",80*'-')
             start_ts = time.time()
             answer_log_probs = []
+            realized_graphs = []
             answers = []
             add_losses = []
             
@@ -161,6 +163,7 @@ async def main():
                 answer = record["answer"]
                 answers.append(answer)
                 input_dict = {"task": task}
+                realized_graphs.append(realized_graph)
                 answer_log_probs.append(asyncio.create_task(realized_graph.arun(input_dict,args.num_rounds,skip=True)))
                 add_losses.append(add_loss)
                 
@@ -170,13 +173,13 @@ async def main():
             utilities: List[float] = []
             data = load_result(result_file)
             
-            for task, answer, log_prob, add_loss, true_answer in zip(current_batch, raw_answers, log_probs, add_losses, answers):
+            for task, answer, log_prob, add_loss, true_answer , rg in zip(current_batch, raw_answers, log_probs, add_losses, answers, realized_graphs):
                 predict_answer = aqua_get_predict(answer[0])
                 is_solved = predict_answer==true_answer
                 total_solved = total_solved + is_solved
                 total_executed = total_executed + 1
                 accuracy = total_solved/ total_executed
-                utility = is_solved
+                utility = instrument.synthetic_utility(rg, is_solved)
                 utilities.append(utility)
                 single_loss = -log_prob * utility
                 loss_list.append(single_loss+add_loss)
@@ -200,6 +203,7 @@ async def main():
             optimizer.zero_grad()
             total_loss.backward()
             optimizer.step()
+            instrument.dump_logits(graph, 'phase1', i_batch, utilities)
             if not graph.diff:
                 spatial_probs = torch.sigmoid(graph.spatial_logits_1)
                 temporal_probs = torch.sigmoid(graph.temporal_logits_1)
@@ -249,6 +253,7 @@ async def main():
             print(f"Train batch {i_batch}",80*'-')
             start_ts = time.time()
             answer_log_probs = []
+            realized_graphs = []
             answers = []
             add_losses = []
             
@@ -291,6 +296,7 @@ async def main():
                 answer = record["answer"]
                 answers.append(answer)
                 input_dict = {"task": task}
+                realized_graphs.append(realized_graph)
                 answer_log_probs.append(asyncio.create_task(realized_graph.arun(input_dict,args.num_rounds)))
                 add_losses.append(add_loss)
                 
@@ -300,13 +306,13 @@ async def main():
             utilities: List[float] = []
             data = load_result(result_file)
             
-            for task, answer, log_prob, add_loss, true_answer in zip(current_batch, raw_answers, log_probs, add_losses, answers):
+            for task, answer, log_prob, add_loss, true_answer , rg in zip(current_batch, raw_answers, log_probs, add_losses, answers, realized_graphs):
                 predict_answer = aqua_get_predict(answer[0])
                 is_solved = predict_answer==true_answer
                 total_solved = total_solved + is_solved
                 total_executed = total_executed + 1
                 accuracy = total_solved/ total_executed
-                utility = is_solved
+                utility = instrument.synthetic_utility(rg, is_solved)
                 utilities.append(utility)
                 single_loss = -log_prob * utility
                 loss_list.append(single_loss+add_loss)
@@ -331,6 +337,7 @@ async def main():
                 optimizer.zero_grad()
                 total_loss.backward()
                 optimizer.step()
+                instrument.dump_logits(graph, 'phase2', i_batch, utilities)
             if not graph.diff:
                 spatial_probs = torch.sigmoid(graph.spatial_logits)
                 temporal_probs = torch.sigmoid(graph.temporal_logits)
@@ -364,6 +371,7 @@ async def main():
                 else:
                     print("spatial sparsity:",spatial_masks[0].sum()/spatial_masks[0].numel())
                     print("temporal sparsity:",temporal_masks[0].sum()/temporal_masks[0].numel())
+            instrument.dump_logits(graph, 'phase2_postprune', i_batch, utilities)
             if i_batch+1 == args.num_iterations:
                 args.optimized_spatial = False
                 args.optimized_temporal = False

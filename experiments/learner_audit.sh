@@ -1,0 +1,152 @@
+#!/bin/zsh
+# =============================================================================
+# Learner audit: does AgentPrune/AgentDropout's edge learner learn anything?
+#
+# Each GSM8K-family run = 40 training questions, 4 optimizer steps, eval skipped
+# (~320 requests, ~$0.25). HumanEval runs keep their eval (~1,640 requests, ~$1.2).
+# Whole experiment ~6,200 requests / ~$5 -- sized to fit a 10,000 requests/day cap.
+# To re-enable the GSM8K eval (gives free trained-method draws, +900 req/run):
+#     pass 5 as the 3rd arg to gsm8k_train, e.g. gsm8k_train learner_gsm8k_1 "" 5
+#
+# Run from AgentDropout/ in the `agentprune` conda env:
+#     ./experiments/learner_audit.sh smoke      # step 0: ~\$0.35 end-to-end check (always re-runs)
+#     FORCE=1 ./experiments/learner_audit.sh gsm8k   # wipe and redo a completed target
+#     ./experiments/learner_audit.sh gsm8k      # 5 independent GSM8K trainings (shipped)
+#     ./experiments/learner_audit.sh regonly    # 3 trainings with reward forced to 0
+#     ./experiments/learner_audit.sh humaneval  # 2 HumanEval trainings, shipped scorer
+#     ./experiments/learner_audit.sh control    # positive control, synthetic reward
+#     ./experiments/learner_audit.sh all
+#
+# Each run writes $INSTRUMENT_DIR/logits.jsonl (one row per optimizer step)
+# alongside the usual calls.jsonl. Analyse with:
+#     python analysis/learner_audit.py
+# =============================================================================
+set -e
+cd "$(dirname "$0")/.."
+PY=/opt/miniconda3/envs/agentprune/bin/python
+export PYTHONPATH=.
+export LOGIT_DUMP=1
+
+# Refuse to append onto a completed run's logs (log() opens jsonl in append mode).
+# A run is "completed" only if .done exists (written after a clean exit). A partial
+# run (crash, rate limit) has no marker and is wiped + redone automatically.
+# Set FORCE=1 to wipe and re-run a COMPLETED tag. The smoke tag is always wiped.
+prepare () {   # $1 = tag
+  if [[ "$1" == learner_smoke ]]; then rm -rf "instrument_logs/$1"; return; fi
+  if [[ -e "instrument_logs/$1/.done" ]]; then
+    if [[ -n "$FORCE" ]]; then echo "### FORCE: wiping completed instrument_logs/$1"; rm -rf "instrument_logs/$1"
+    else echo "### SKIP  $1  (completed; set FORCE=1 to redo)"; return 1; fi
+  elif [[ -d "instrument_logs/$1" ]]; then
+    echo "### REDO  $1  (partial run found, no .done marker -> wiping)"; rm -rf "instrument_logs/$1"
+  fi
+}
+
+# $3 = eval batch size. Training batches are hardcoded in the script (10 q/batch), so
+# --batch_size only governs the post-training eval: num_batches = int(len(dataset)/bs).
+# 101 on the 100-row eval file => 0 eval batches => eval skipped. The learner experiment
+# needs only the training logits; skipping eval cuts each run from ~1,220 to ~320
+# requests, which is what makes the whole thing fit under a 10k requests/day cap.
+gsm8k_train () {   # $1 = tag   $2 = eval dataset (default eval100)   $3 = eval batch size (default 101 = skip eval)
+  prepare "$1" || return 0
+  echo "### START $1  $(date +%T)  eval_batch=${3:-101}"
+  INSTRUMENT_DIR=instrument_logs/$1 $PY experiments/run_gsm8k.py \
+    --dataset_json ${2:-datasets/gsm8k/gsm8k_eval100.jsonl} --mode FullConnected --batch_size ${3:-101} \
+    --num_rounds 2 --agent_names MathSolver --agent_nums 4 --llm_name gpt-4o-mini --domain gsm8k \
+    --optimized_spatial --optimized_temporal \
+    > instrument_logs/$1.stdout 2>&1
+  touch "instrument_logs/$1/.done"
+  echo "### DONE  $1  $(date +%T)  steps_logged=$(wc -l < instrument_logs/$1/logits.jsonl)"
+}
+
+humaneval_train () {
+  prepare "$1" || return 0
+  echo "### START $1  $(date +%T)"
+  INSTRUMENT_DIR=instrument_logs/$1 $PY experiments/run_humaneval.py \
+    --mode FullConnected --num_rounds 2 --llm_name gpt-4o-mini --domain humaneval \
+    --optimized_spatial --optimized_temporal \
+    > instrument_logs/$1.stdout 2>&1
+  touch "instrument_logs/$1/.done"
+  echo "### DONE  $1  $(date +%T)  steps_logged=$(wc -l < instrument_logs/$1/logits.jsonl)"
+}
+
+# AQuA learner. run_aqua.py's phase 2 is hardcoded to 2 batches x 10 questions with one prune;
+# its optimized->fixed flip compares against --num_iterations (default 10) and never fires.
+# --batch_size 251 on the 250-row file => int(250/251)=0 eval batches => eval skipped.
+aqua_train () {   # $1 = tag
+  prepare "$1" || return 0
+  echo "### START $1  $(date +%T)  (aqua learner, eval skipped)"
+  INSTRUMENT_DIR=instrument_logs/$1 $PY experiments/run_aqua.py \
+    --dataset_json datasets/aqua/test.jsonl --mode FullConnected --batch_size 251 --num_rounds 2 \
+    --agent_names MathSolver_aqua --agent_nums 4 --llm_name gpt-4o-mini --domain aqua \
+    --optimized_spatial --optimized_temporal \
+    > instrument_logs/$1.stdout 2>&1
+  touch "instrument_logs/$1/.done"
+  echo "### DONE  $1  $(date +%T)  steps_logged=$(wc -l < instrument_logs/$1/logits.jsonl)"
+}
+
+# AQuA multi-agent ACCURACY (not the learner): 4 agents, 2 rounds, full 250-question eval.
+aqua_mas () {   # $1 = tag
+  prepare "$1" || return 0
+  echo "### START $1  $(date +%T)  (aqua MAS accuracy, 250 q)"
+  INSTRUMENT_DIR=instrument_logs/$1 $PY experiments/run_aqua.py \
+    --dataset_json datasets/aqua/test.jsonl --mode FullConnected --batch_size 25 --num_rounds 2 \
+    --agent_names MathSolver_aqua --agent_nums 4 --llm_name gpt-4o-mini --domain aqua \
+    > instrument_logs/$1.stdout 2>&1
+  touch "instrument_logs/$1/.done"
+  echo "### DONE  $1  $(date +%T)"
+}
+
+case "${1:-all}" in
+  smoke)
+    # Step 0: full training path (40 train questions, 4 steps, 2 prunes) but only a
+    # 10-question eval. ~$0.35. Confirms logits.jsonl is written before you spend more.
+    gsm8k_train learner_smoke datasets/gsm8k/gsm8k_smoke10.jsonl 5
+    echo "--- logits.jsonl rows (expect 8 = 4 phase2 + 4 phase2_postprune; phase 1 only runs with --dec):"; wc -l < instrument_logs/learner_smoke/logits.jsonl
+    echo "--- first row keys:"; head -1 instrument_logs/learner_smoke/logits.jsonl | $PY -c "import json,sys; print(sorted(json.load(sys.stdin)))" ;;
+  gsm8k)
+    # Experiment 1: five independent trainings. Prediction: learned logit
+    # rankings uncorrelated across runs (Spearman ~0); pruned-edge sets overlap
+    # at chance.
+    for i in 1 2 3 4 5; do gsm8k_train learner_gsm8k_$i; done ;;
+  humaneval)
+    # Experiment 2: the training path still uses the unfixed scorer
+    # (test = record["test"], no check() appended). Prediction: mean_reward
+    # ~0.99 on every step, variance ~0. Nothing to learn from.
+    for i in 1 2; do humaneval_train learner_humaneval_$i; done ;;
+  regonly)
+    # Experiment 1b: regularizer-only control. Reward forced to 0 so the REINFORCE
+    # term vanishes; only the (live) nuclear-norm/Frobenius add_loss moves the dials.
+    # If shipped-vs-regonly correlation ~= shipped-vs-shipped, REINFORCE learned nothing.
+    for i in 1 2 3; do ZERO_REWARD=1 gsm8k_train learner_regonly_$i; done ;;
+  control_more)
+    # Replication of the positive control on edge 1: two more runs.
+    for i in 2 3; do SYNTHETIC_REWARD_EDGE=1 gsm8k_train learner_control_edge1_r$i; done ;;
+  control_alt)
+    # Second control on a different edge (edge 9 = 2->1), three runs: shows the
+    # optimizer tracks whichever edge is rewarded, not edge 1 specifically.
+    for i in 1 2 3; do SYNTHETIC_REWARD_EDGE=9 gsm8k_train learner_control_edge9_r$i; done ;;
+  gsm8k_more)
+    # Five more shipped runs (6-10) to raise the power of the cross-run null.
+    for i in 6 7 8 9 10; do gsm8k_train learner_gsm8k_$i; done ;;
+  tier1)
+    # Tier 1, in the order that makes each interpretable: accuracy first, then AQuA learner,
+    # then the 16-step condition. ~8,400 requests. Pre-registered in notes/10-learner-audit.md.
+    aqua_mas aqua_mas_1
+    for i in 1 2 3 4 5; do aqua_train learner_aqua_$i; done
+    for i in 1 2 3; do TRAIN_BATCHES=16 gsm8k_train learner_long16_$i; done ;;
+  aqua_mas)   aqua_mas aqua_mas_1 ;;
+  aqua_learner) for i in 1 2 3 4 5; do aqua_train learner_aqua_$i; done ;;
+  long16)     for i in 1 2 3; do TRAIN_BATCHES=16 gsm8k_train learner_long16_$i; done ;;
+  control)
+    # Experiment 3: positive control. Reward = 1 iff potential spatial edge 1
+    # (node0 -> node1, always sampleable) was on. Prediction: logit[1] climbs,
+    # all others stay near 0. Proves the optimizer works when a signal exists.
+    SYNTHETIC_REWARD_EDGE=1 gsm8k_train learner_control_edge1 ;;
+  all)
+    for i in 1 2 3 4 5; do gsm8k_train learner_gsm8k_$i; done
+    for i in 1 2 3;     do ZERO_REWARD=1 gsm8k_train learner_regonly_$i; done
+    for i in 1 2;       do humaneval_train learner_humaneval_$i; done
+    SYNTHETIC_REWARD_EDGE=1 gsm8k_train learner_control_edge1 ;;
+  *) echo "usage: $0 {smoke|gsm8k|regonly|humaneval|control|control_more|control_alt|gsm8k_more|tier1|aqua_mas|aqua_learner|long16|all}"; exit 1 ;;
+esac
+echo "### COMPLETE $(date +%T)"

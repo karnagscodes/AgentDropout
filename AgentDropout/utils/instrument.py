@@ -60,6 +60,37 @@ def qid(raw_inputs):
     return hashlib.sha1(task.encode("utf-8")).hexdigest()[:12]
 
 
+# --- oracle compression -------------------------------------------------
+# Stage-three test: force every edge to a fixed summary level, no learning,
+# and measure what it costs. Controlled by COMPRESS so a run is a flag change
+# rather than a code fork, and recorded in the manifest.
+#   off    unchanged, full message
+#   answer final non-empty line only        (most aggressive)
+#   tail3  final three non-empty lines      (conclusion plus justification)
+#   code   fenced code blocks only, prose stripped (for code tasks)
+
+def compress_mode():
+    return os.environ.get("COMPRESS", "off").lower()
+
+
+def compress(text):
+    """Return the reduced message. Falls back to the original when a rule
+    cannot apply, so a policy never silently empties an edge."""
+    mode = compress_mode()
+    if mode == "off" or not isinstance(text, str) or not text.strip():
+        return text
+    lines = [x for x in text.strip().split("\n") if x.strip()]
+    if mode == "answer":
+        return lines[-1] if lines else text
+    if mode == "tail3":
+        return "\n".join(lines[-3:]) if lines else text
+    if mode == "code":
+        import re
+        blocks = re.findall(r"```(?:[a-zA-Z]*)?\n(.*?)```", text, re.S)
+        return "\n".join(b.strip() for b in blocks) if blocks else text
+    return text
+
+
 def _repo_root():
     return os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
@@ -95,6 +126,7 @@ def _write_manifest(directory):
         "argv": sys.argv,
         "cwd": os.getcwd(),
         "env": {k: os.environ.get(k) for k in ("INSTRUMENT_DIR", "INSTRUMENT_MODEL", "PYTHONPATH")},
+        "compress_mode": compress_mode(),
         "git_commit": _git("rev-parse", "HEAD"),
         "git_branch": _git("rev-parse", "--abbrev-ref", "HEAD"),
         "git_dirty": bool(_git("status", "--porcelain")),
@@ -128,3 +160,65 @@ def log(stream, **row):
             )
         _handles[stream].write(json.dumps(row, ensure_ascii=False) + "\n")
         _handles[stream].flush()
+
+
+# ---------------------------------------------------------------------------
+# Learner-audit hooks, 4 October 2026.
+# Both are no-ops unless their environment variable is set, so default
+# behaviour of every script is unchanged.
+# ---------------------------------------------------------------------------
+
+def _tolist(t):
+    try:
+        if hasattr(t, "parameters"):          # torch.nn.ParameterList (diff mode)
+            return [p.detach().cpu().tolist() for p in t]
+        return t.detach().cpu().tolist()
+    except Exception:
+        return None
+
+
+def dump_logits(graph, phase, batch, utilities):
+    """Append one row of learner state after an optimizer step.
+
+    Active only when LOGIT_DUMP is set. Writes to $INSTRUMENT_DIR/logits.jsonl.
+    Records every logit/mask tensor the graph carries plus the batch's rewards,
+    so the trajectory of each edge's dial can be reconstructed afterwards.
+    """
+    if not os.environ.get("LOGIT_DUMP"):
+        return
+    row = {
+        "phase": phase,
+        "batch": int(batch),
+        "utilities": [float(u) for u in utilities],
+        "mean_reward": float(sum(utilities)) / max(len(utilities), 1),
+        "synthetic_reward_edge": os.environ.get("SYNTHETIC_REWARD_EDGE"),
+        "zero_reward": bool(os.environ.get("ZERO_REWARD")),
+    }
+    for name in ("spatial_logits", "temporal_logits",
+                 "spatial_logits_1", "temporal_logits_1",
+                 "spatial_masks", "temporal_masks"):
+        if hasattr(graph, name):
+            row[name] = _tolist(getattr(graph, name))
+    row["potential_spatial_edges"] = getattr(graph, "potential_spatial_edges", None)
+    row["potential_temporal_edges"] = getattr(graph, "potential_temporal_edges", None)
+    log("logits", **row)
+
+
+def synthetic_utility(realized_graph, is_solved):
+    """Positive control for the learner.
+
+    Active only when SYNTHETIC_REWARD_EDGE=k is set. Returns 1.0 iff potential
+    spatial edge k was materialised in the final round of this question's graph,
+    else 0.0 -- a reward that depends on exactly one edge and nothing else.
+    If the optimizer can learn at all, logit k should climb and the rest stay put.
+    Otherwise returns is_solved unchanged.
+    """
+    if os.environ.get("ZERO_REWARD"):
+        return 0.0          # regularizer-only control: REINFORCE term vanishes, add_loss alone drives the step
+    k = os.environ.get("SYNTHETIC_REWARD_EDGE")
+    if k is None:
+        return is_solved
+    out_id, in_id = realized_graph.potential_spatial_edges[int(k)]
+    out_node = realized_graph.find_node(out_id)
+    in_node = realized_graph.find_node(in_id)
+    return 1.0 if in_node in out_node.spatial_successors else 0.0

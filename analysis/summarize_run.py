@@ -40,7 +40,12 @@ def _correctness(qids, stamp=None):
             continue
         got = {}
         for item in data if isinstance(data, list) else []:
-            task = (item.get("Question") or {}).get("task")
+            qobj = item.get("Question") or {}
+            # GSM8K stores the question under "task"; HumanEval under "prompt".
+            # question_id is a hash of whatever was passed in as the task text.
+            task = qobj.get("task") if isinstance(qobj, dict) else qobj
+            if task is None and isinstance(qobj, dict):
+                task = qobj.get("prompt")
             if task is None or "Solved" not in item:
                 continue
             got[hashlib.sha1(task.encode("utf-8")).hexdigest()[:12]] = float(item["Solved"])
@@ -85,8 +90,13 @@ def summarize(d):
     incomplete = sorted(q for q, n in per_q.items() if n != expected)
     errors = _rows(d, "call_error")
 
+    # A caveat recorded next to the data, so it survives outside this session.
+    npath = os.path.join(d, "NOTES.txt")
+    notes = open(npath, encoding="utf-8").read().strip() if os.path.exists(npath) else None
+
     s = {
         "run": os.path.basename(os.path.normpath(d)),
+        "notes": notes,
         "complete": not incomplete and not errors,
         "calls_per_question_expected": expected,
         "incomplete_questions": len(incomplete),
@@ -139,6 +149,9 @@ def main():
             print(" | ".join(str(s.get(h))[:22].ljust(22) for h in hdr))
     else:
         print(json.dumps(out[0], indent=2))
+    for r in out:
+        if r.get("notes"):
+            print(f"\n** {r['run']}: {r['notes'].splitlines()[0]}")
     for r in out:
         if not r["complete"]:
             print(f"\n!! {r['run']}: INCOMPLETE — {r['incomplete_questions']} questions short "
