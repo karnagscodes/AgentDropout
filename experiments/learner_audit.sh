@@ -146,6 +146,13 @@ case "${1:-all}" in
     # Five more shipped AQuA learner runs (6-10) to match GSM8K's ten and tighten the CI.
     for i in 6 7 8 9 10; do aqua_train learner_aqua_$i; done ;;
   aqua_followup) $0 aqua_regonly && $0 aqua_more ;;
+  long16_noreg)
+    # 16 steps with the regularizer OFF. Discriminates regularizer-attractor vs reward signal
+    # as the source of the long16 cross-run agreement. Pre-registered in notes/10.
+    for i in 1 2 3; do NO_REG=1 TRAIN_BATCHES=16 gsm8k_train learner_long16noreg_$i; done ;;
+  long16_more)
+    for i in 4 5 6; do TRAIN_BATCHES=16 gsm8k_train learner_long16_$i; done ;;
+  long16_followup) $0 long16_noreg && $0 long16_more ;;
   control)
     # Experiment 3: positive control. Reward = 1 iff potential spatial edge 1
     # (node0 -> node1, always sampleable) was on. Prediction: logit[1] climbs,
@@ -156,6 +163,6 @@ case "${1:-all}" in
     for i in 1 2 3;     do ZERO_REWARD=1 gsm8k_train learner_regonly_$i; done
     for i in 1 2;       do humaneval_train learner_humaneval_$i; done
     SYNTHETIC_REWARD_EDGE=1 gsm8k_train learner_control_edge1 ;;
-  *) echo "usage: $0 {smoke|gsm8k|regonly|humaneval|control|control_more|control_alt|gsm8k_more|tier1|aqua_mas|aqua_learner|long16|aqua_regonly|aqua_more|aqua_followup|all}"; exit 1 ;;
+  *) echo "usage: $0 {smoke|gsm8k|regonly|humaneval|control|control_more|control_alt|gsm8k_more|tier1|aqua_mas|aqua_learner|long16|aqua_regonly|aqua_more|aqua_followup|long16_noreg|long16_more|long16_followup|all}"; exit 1 ;;
 esac
 echo "### COMPLETE $(date +%T)"

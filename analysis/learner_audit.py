@@ -89,7 +89,8 @@ def cross_run(prefix, label, exclude=()):
 
 L = cross_run("learner_gsm8k_", "GSM8K, shipped (4 steps)", exclude=("learner_gsm8k_long",))
 runs = L
-cross_run("learner_long16_", "GSM8K, 16 steps (TRAIN_BATCHES=16)")
+cross_run("learner_long16_", "GSM8K, 16 steps (TRAIN_BATCHES=16)", exclude=("learner_long16noreg",))
+cross_run("learner_long16noreg_", "GSM8K, 16 steps, regularizer OFF (NO_REG=1)")
 cross_run("learner_aqua_", "AQuA, shipped (2 steps)", exclude=("learner_aqua_regonly",))
 
 # ------------------------------------------------- 1b. regularizer-only, per dataset

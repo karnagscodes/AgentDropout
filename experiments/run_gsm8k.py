@@ -296,6 +296,8 @@ async def main():
                 add_loss = loss_s + loss_t + F.relu(frob_loss_s - args.delta) + F.relu(frob_loss_t - args.delta)
                 # if args.diff:
                 #     add_loss=0
+                if os.environ.get("NO_REG"):   # learner-audit condition: regularizer off, as in the dead phase 1
+                    add_loss = 0
                 
                 task = record["task"]
                 step = record["step"]
