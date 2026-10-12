@@ -109,7 +109,7 @@ def figure1():
     bx.set_xlabel(f"Rank of the rewarded edge (of {K})")
     bx.set_title(f"(b) Positive control: rewarded edge ranked 1st in {sum(r == 1 for r in ranks)} of {len(ranks)} runs",
                  loc="left", fontsize=8, color=INK)
-    p = os.path.join(OUT, "rho_by_condition.pdf"); fig.savefig(p, bbox_inches="tight"); fig.savefig(p[:-4] + ".png", dpi=200, bbox_inches="tight")
+    p = os.path.join(OUT, "rho_by_condition.pdf"); fig.savefig(p, bbox_inches="tight", metadata={"CreationDate": None}); fig.savefig(p[:-4] + ".png", dpi=200, bbox_inches="tight")
     print(f"  wrote {p}\n")
 
 # ---------------------------------------------------------------- Figure 2
@@ -158,7 +158,7 @@ def figure2():
         ax.text(i + w / 2 + 0.01, max(exp[i], floor) * 1.4, f"{exp[i]:.3f}", ha="center", fontsize=7, color=INK)
     ax.text(2 - w / 2 - 0.01, floor * 1.4, "0", ha="center", fontsize=7, color=INK)
     ax.legend(frameon=False, fontsize=7, loc="lower left", bbox_to_anchor=(0, 1.0), ncol=2)
-    p = os.path.join(OUT, "agents_wrong.pdf"); fig.savefig(p, bbox_inches="tight"); fig.savefig(p[:-4] + ".png", dpi=200, bbox_inches="tight")
+    p = os.path.join(OUT, "agents_wrong.pdf"); fig.savefig(p, bbox_inches="tight", metadata={"CreationDate": None}); fig.savefig(p[:-4] + ".png", dpi=200, bbox_inches="tight")
     print(f"  wrote {p}")
 
 if __name__ == "__main__":
