@@ -107,14 +107,18 @@ aqua_train () {   # $1 = tag
 
 # AQuA multi-agent ACCURACY (not the learner): 4 agents, 2 rounds, full 250-question eval.
 aqua_mas () {   # $1 = tag
+  if [[ -n "$DRY" ]]; then echo "DRY  $1  (aqua MAS accuracy, 250 q, gpt-4o-mini)"; return 0; fi
   prepare "$1" || return 0
   echo "### START $1  $(date +%T)  (aqua MAS accuracy, 250 q)"
-  INSTRUMENT_DIR=instrument_logs/$1 $PY experiments/run_aqua.py \
+  if INSTRUMENT_DIR=instrument_logs/$1 $PY experiments/run_aqua.py \
     --dataset_json datasets/aqua/test.jsonl --mode FullConnected --batch_size 25 --num_rounds 2 \
     --agent_names MathSolver_aqua --agent_nums 4 --llm_name gpt-4o-mini --domain aqua \
-    > instrument_logs/$1.stdout 2>&1
-  touch "instrument_logs/$1/.done"
-  echo "### DONE  $1  $(date +%T)"
+    > instrument_logs/$1.stdout 2>&1; then
+    touch "instrument_logs/$1/.done"
+    echo "### DONE  $1  $(date +%T)  $(grep -o 'Accuracy: .*' instrument_logs/$1.stdout | tail -1)"
+  else
+    echo "### FAILED  $1  $(date +%T)  (no .done written; see instrument_logs/$1.stdout)"
+  fi
 }
 
 case "${1:-all}" in
@@ -156,6 +160,11 @@ case "${1:-all}" in
     for i in 1 2 3 4 5; do aqua_train learner_aqua_$i; done
     for i in 1 2 3; do TRAIN_BATCHES=16 gsm8k_train learner_long16_$i; done ;;
   aqua_mas)   aqua_mas aqua_mas_1 ;;
+  aqua_mas_more)
+    # Two more AQuA MAS accuracy draws (12 Oct) so AQuA has 3 MAS vs 3 SAS draws. The 4 Oct
+    # aqua_mas_2/3 directories are 429-aborted fragments with no .done; prepare() wipes them.
+    # ~4,500 requests. Pre-registered in notes/10-learner-audit.md before launch.
+    for i in 2 3; do aqua_mas aqua_mas_$i; done ;;
   aqua_learner) for i in 1 2 3 4 5; do aqua_train learner_aqua_$i; done ;;
   long16)     for i in 1 2 3; do TRAIN_BATCHES=16 gsm8k_train learner_long16_$i; done ;;
   aqua_regonly)
@@ -208,6 +217,6 @@ case "${1:-all}" in
     for i in 1 2 3;     do ZERO_REWARD=1 gsm8k_train learner_regonly_$i; done
     for i in 1 2;       do humaneval_train learner_humaneval_$i; done
     SYNTHETIC_REWARD_EDGE=1 gsm8k_train learner_control_edge1 ;;
-  *) echo "usage: $0 {smoke|gsm8k|regonly|humaneval|control|control_more|control_alt|gsm8k_more|tier1|aqua_mas|aqua_learner|long16|aqua_regonly|aqua_more|aqua_followup|long16_noreg|long16_more|long16_followup|gsm8k_acc_reps|weak_acc|weak_learner|weak_all|long64|all}   [LLM=<model>] [WEAK=<model>] [DRY=1]"; exit 1 ;;
+  *) echo "usage: $0 {smoke|gsm8k|regonly|humaneval|control|control_more|control_alt|gsm8k_more|tier1|aqua_mas|aqua_mas_more|aqua_learner|long16|aqua_regonly|aqua_more|aqua_followup|long16_noreg|long16_more|long16_followup|gsm8k_acc_reps|weak_acc|weak_learner|weak_all|long64|all}   [LLM=<model>] [WEAK=<model>] [DRY=1]"; exit 1 ;;
 esac
 echo "### COMPLETE $(date +%T)"
