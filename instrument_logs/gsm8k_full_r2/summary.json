@@ -1,5 +1,6 @@
 {
   "run": "gsm8k_full_r2",
+  "notes": "INCOMPLETE. Crashed on an unparseable answer before the guard was added; 80 of 100 questions scored. Superseded by gsm8k_full_r2_b. Kept as the record of that failure mode.",
   "complete": false,
   "calls_per_question_expected": 9,
   "incomplete_questions": 10,

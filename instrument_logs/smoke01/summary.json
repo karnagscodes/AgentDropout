@@ -1,5 +1,6 @@
 {
   "run": "smoke01",
+  "notes": "Plumbing check only, 10 questions, predates manifests. Accuracy is joined by hash overlap and is ambiguous. Do not cite.",
   "complete": true,
   "calls_per_question_expected": 9,
   "incomplete_questions": 0,

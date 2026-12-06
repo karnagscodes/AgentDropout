@@ -60,17 +60,19 @@ def agreement(prefix, exclude=()):
                 null=np.percentile(null, [2.5, 97.5]), p=(null >= obs).mean())
 
 NANO = "learner_gpt-4.1-nano-2025-04-14_"
+LLAMA = "learner_Meta-Llama-3-8B-Instruct_"
 CONDITIONS = [  # label, prefix, exclude
     ("Shipped, GSM8K", "learner_gsm8k_", ()),
     ("Shipped, AQuA", "learner_aqua_", ("learner_aqua_regonly",)),
     ("16 steps, GSM8K", "learner_long16_", ("learner_long16noreg",)),
     ("gpt-4.1-nano, GSM8K", NANO, (NANO + "regonly", NANO + "control")),
+    ("Llama-3-8B, GSM8K", LLAMA, (LLAMA + "regonly", LLAMA + "control")),
     ("No regularizer, 16 steps", "learner_long16noreg_", ()),
 ]
 
 def control_ranks():
     out = []
-    for t in tags("learner_control_edge") + tags(NANO + "control_edge"):
+    for t in tags("learner_control_edge") + tags(NANO + "control_edge") + tags(LLAMA + "control_edge"):
         r = load(t); F = final_logits(r); m = learnable(len(F)); k = int(r[-1]["synthetic_reward_edge"])
         order = [i for i in np.argsort(-F) if m[i]]
         out.append((t, k, order.index(k) + 1, int(m.sum())))
@@ -86,7 +88,7 @@ def figure1():
               f"null95 [{d['null'][0]:+.2f},{d['null'][1]:+.2f}] p {d['p']:.2f}")
     for t, k, rank, K in ctl: print(f"  control {t}: edge {k} rank {rank}/{K}")
 
-    fig, (ax, bx) = plt.subplots(2, 1, figsize=(3.3, 3.1), gridspec_kw=dict(height_ratios=[3, 1.4], hspace=0.8))
+    fig, (ax, bx) = plt.subplots(2, 1, figsize=(3.3, 3.3), gridspec_kw=dict(height_ratios=[3.4, 1.4], hspace=0.8))
     y = np.arange(len(res))[::-1]
     for yi, (lab, d) in zip(y, res):
         ax.add_patch(plt.Rectangle((d["null"][0], yi - 0.32), d["null"][1] - d["null"][0], 0.64,
