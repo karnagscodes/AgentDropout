@@ -21,6 +21,9 @@ load_dotenv()
 # base_url=None makes the client use the default OpenAI endpoint.
 MINE_BASE_URL = os.getenv("BASE_URL") or None
 MINE_API_KEYS = os.getenv("API_KEY", "")
+# Self-hosted Llama/Qwen server (vLLM). Defaults match the original local setup.
+LLAMA_BASE_URL = os.getenv("LLAMA_BASE_URL") or "http://localhost:6789/v1"
+LLAMA_API_KEY = os.getenv("LLAMA_API_KEY") or "API-KEY"
 
 # print(MINE_BASE_URL)
 
@@ -112,26 +115,49 @@ async def achat_deepseek(model: str, msg: List[Dict],):
     except Exception as e:
         raise RuntimeError(f"Failed to complete the async chat request: {e}")
 
-# @retry(wait=wait_random_exponential(max=100), stop=stop_after_attempt(3))
-@retry(wait=wait_fixed(2), stop=stop_after_attempt(5))
+# Self-hosted Llama (vLLM). Mirrors achat() line for line except the endpoint, so the Llama
+# runs are instrumented exactly like the OpenAI runs. The shipped version (a) wrote no
+# calls.jsonl row, (b) caught every exception, printed it and returned None -- so tenacity
+# never retried and "None" reached the next agent's prompt -- and (c) counted tokens by
+# re-tokenizing the joined message text. Now: errors are logged and re-raised (retried),
+# non-string content raises, and token counts come from the server's usage field.
+@retry(wait=wait_random_exponential(max=100), stop=stop_after_attempt(3))
 async def achat_llama(model: str, msg: List[Dict]):
-    # print(111111111111)
-    api_kwargs = dict(api_key = "API-KEY", base_url = "http://localhost:6789/v1")
-    aclient = AsyncOpenAI(**api_kwargs)
+    aclient = AsyncOpenAI(api_key=LLAMA_API_KEY, base_url=LLAMA_BASE_URL)
+    started = time.perf_counter()
     try:
         async with async_timeout.timeout(1000):
-            completion = await aclient.chat.completions.create(model=model,messages=msg)
-        response_message = completion.choices[0].message.content
-        
-        if isinstance(response_message, str):
-            prompt = "".join([item['content'] for item in msg])
-            cost_count_llama3(prompt, response_message, model)
-            return response_message
+            completion = await aclient.chat.completions.create(model=model, messages=msg)
+    except Exception as exc:
+        instrument.log("call_error", node_id=instrument.CTX_NODE_ID.get(),
+                       node_name=instrument.CTX_NODE_NAME.get(), role=instrument.CTX_ROLE.get(),
+                       is_decision=instrument.CTX_IS_DEC.get(), model=model,
+                       error=repr(exc)[:500],
+                       latency_s=round(time.perf_counter() - started, 3))
+        raise
 
-    except Exception as e:
-        print(f"Error in achat_llama: {e}")
-        # raise
-    
+    response_message = completion.choices[0].message.content
+    if not isinstance(response_message, str):
+        raise RuntimeError(f"Non-string completion content: {type(response_message)}")
+
+    usage = completion.usage
+    cost_count_usage(usage.prompt_tokens, usage.completion_tokens, model)
+    instrument.log(
+        "calls",
+        node_id=instrument.CTX_NODE_ID.get(),
+        node_name=instrument.CTX_NODE_NAME.get(),
+        role=instrument.CTX_ROLE.get(),
+        is_decision=instrument.CTX_IS_DEC.get(),
+        model=model,
+        prompt_tokens=usage.prompt_tokens,
+        completion_tokens=usage.completion_tokens,
+        latency_s=round(time.perf_counter() - started, 3),
+        system_prompt=msg[0]["content"] if msg else "",
+        user_prompt=msg[-1]["content"] if msg else "",
+        response=response_message,
+    )
+    return response_message
+
 
 @LLMRegistry.register('GPTChat')
 class GPTChat(LLM):
