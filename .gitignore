@@ -37,3 +37,6 @@ paper/figures.zip
 .pytest_cache/
 .venv/
 venv/
+
+# Built supplementary material (scripts/make_supplement.py)
+dist/
