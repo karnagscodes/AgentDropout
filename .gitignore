@@ -5,3 +5,35 @@ datasets/*/
 instrument_logs/*/*
 instrument_logs/*
 result/*
+*.pyc
+
+# Llama-3 tokenizer files for local token counting (notes/15)
+Meta-Llama-3-8B-Instruct/
+
+# macOS Finder metadata
+.DS_Store
+
+# Editor / manual backup copies (e.g. run_gsm8k.py.bak2, learner_audit.sh.bak_1010)
+*.bak
+*.bak[0-9]*
+*.bak_*
+*~
+*.swp
+
+# LaTeX build output (paper is written in Overleaf; main.tex, refs.bib, figures and main.pdf stay tracked)
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.log
+paper/*.out
+paper/*.synctex.gz
+paper/*.fdb_latexmk
+paper/*.fls
+paper/*.toc
+paper/figures.zip
+
+# Python tooling caches
+.ipynb_checkpoints/
+.pytest_cache/
+.venv/
+venv/
