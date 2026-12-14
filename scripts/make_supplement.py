@@ -3,6 +3,7 @@
 
     python3 scripts/make_supplement.py            # writes dist/supplementary_code.zip and dist/supplementary_data.zip
     python3 scripts/make_supplement.py --no-data  # code zip only (fast)
+    python3 scripts/make_supplement.py --code-only  # code zip without any notes (README-code.md as README)
 
 What goes in (rooted at supplement/ in both zips, so unzipping both into one folder merges them):
   code zip : AgentDropout/, experiments/, analysis/, datasets/, requirements*.txt, template.env,
@@ -30,6 +31,8 @@ NOTES = ["notes/03-codebase-findings.md", "notes/05-instrumentation.md",
          "notes/07-voting-and-variance.md", "notes/10-learner-audit.md",
          "notes/evidence/llama-serving"]
 DATA = ["instrument_logs", "result"]
+# --code-only also leaves out the Kaggle serving walkthrough, which is written as a personal note.
+CODE_ONLY_SKIP = {"experiments/llama_serve_kaggle.md"}
 
 SKIP_DIRS = {"__pycache__", ".ipynb_checkpoints", ".pytest_cache"}
 SKIP_FILE = re.compile(r"(\.pyc|\.DS_Store|\.bak\w*|~|\.swp)$")
@@ -62,7 +65,7 @@ def scrub_manifest(s):
     return scrub_text(json.dumps(m, indent=2)) + "\n"
 
 
-def copy_tree(rel):
+def copy_tree(rel, skip=()):
     src = os.path.join(ROOT, rel)
     if not os.path.exists(src):
         sys.exit(f"missing: {rel}")
@@ -74,6 +77,8 @@ def copy_tree(rel):
             if SKIP_FILE.search(f):
                 continue
             s = os.path.join(d, f)
+            if os.path.relpath(s, ROOT) in skip:
+                continue
             dst = os.path.join(STAGE, os.path.relpath(s, ROOT))
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             if os.path.splitext(f)[1] in TEXT_EXT:
@@ -88,10 +93,11 @@ def copy_tree(rel):
     return n
 
 
-def upstream_diff():
+def upstream_diff(skip=()):
     """Our changes to the upstream codebase, without blob hashes (index lines)."""
     d = git("diff", "upstream/main", "HEAD", "--", "AgentDropout", "experiments", "datasets",
-            "requirements-min.txt", ":(exclude)*.pyc", ":(exclude)*__pycache__*")
+            "requirements-min.txt", ":(exclude)*.pyc", ":(exclude)*__pycache__*",
+            *(f":(exclude){x}" for x in sorted(skip)))
     d = "\n".join(l for l in d.splitlines() if not l.startswith("index ")) + "\n"
     with open(os.path.join(STAGE, "CHANGES_FROM_UPSTREAM.diff"), "w") as fh:
         fh.write(scrub_text(d))
@@ -142,17 +148,22 @@ def make_zip(name, tops):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-data", action="store_true", help="skip instrument_logs/ and result/")
+    ap.add_argument("--code-only", action="store_true",
+                    help="code zip only, with no notes and README-code.md as the README")
     a = ap.parse_args()
+    notes = [] if a.code_only else NOTES
+    skip = CODE_ONLY_SKIP if a.code_only else set()
     shutil.rmtree(STAGE, ignore_errors=True)
     os.makedirs(STAGE)
 
-    for rel in CODE + NOTES:
-        print(f"  {rel}: {copy_tree(rel)} files")
-    shutil.copyfile(os.path.join(ROOT, "supplement", "README.md"), os.path.join(STAGE, "README.md"))
-    upstream_diff()
-    code_tops = [x for x in CODE] + ["notes", "README.md", "CHANGES_FROM_UPSTREAM.diff"]
+    for rel in CODE + notes:
+        print(f"  {rel}: {copy_tree(rel, skip)} files")
+    readme = "README-code.md" if a.code_only else "README.md"
+    shutil.copyfile(os.path.join(ROOT, "supplement", readme), os.path.join(STAGE, "README.md"))
+    upstream_diff(skip)
+    code_tops = list(CODE) + (["notes"] if notes else []) + ["README.md", "CHANGES_FROM_UPSTREAM.diff"]
     data_tops = []
-    if not a.no_data:
+    if not (a.no_data or a.code_only):
         for rel in DATA:
             print(f"  {rel}: {copy_tree(rel)} files")
         data_tops = DATA
