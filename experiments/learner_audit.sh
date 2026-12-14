@@ -49,7 +49,7 @@ prepare () {   # $1 = tag
 # LLM=<model> overrides the backbone (default gpt-4o-mini). DRY=1 prints the command and exits.
 gsm8k_train () {   # $1 = tag   $2 = eval dataset (default eval100)   $3 = eval batch size (default 101 = skip eval)
   local model=${LLM:-gpt-4o-mini}
-  if [[ -n "$DRY" ]]; then echo "DRY  $1  model=$model  TRAIN_BATCHES=${TRAIN_BATCHES:-4} ZERO_REWARD=${ZERO_REWARD:-} SYNTHETIC_REWARD_EDGE=${SYNTHETIC_REWARD_EDGE:-} NO_REG=${NO_REG:-}  eval_batch=${3:-101}"; return 0; fi
+  if [[ -n "$DRY" ]]; then echo "DRY  $1  model=$model  TRAIN_BATCHES=${TRAIN_BATCHES:-4} ZERO_REWARD=${ZERO_REWARD:-} SYNTHETIC_REWARD_EDGE=${SYNTHETIC_REWARD_EDGE:-} NO_REG=${NO_REG:-} TRAIN_OFFSET=${TRAIN_OFFSET:-} FREEZE_LOGITS=${FREEZE_LOGITS:-}  eval_batch=${3:-101}"; return 0; fi
   prepare "$1" || return 0
   echo "### START $1  $(date +%T)  model=$model  eval_batch=${3:-101}"
   INSTRUMENT_DIR=instrument_logs/$1 $PY experiments/run_gsm8k.py \
@@ -203,6 +203,23 @@ case "${1:-all}" in
     LLM=$WEAK ZERO_REWARD=1 gsm8k_train learner_${WEAK}_regonly_1
     LLM=$WEAK SYNTHETIC_REWARD_EDGE=1 gsm8k_train learner_${WEAK}_control_edge1 ;;
   weak_all) $0 weak_acc && $0 weak_learner ;;
+  edge_fresh)
+    # B1 (pre-registered in notes/10): confirm the Inspector -> Math Solver edge effect on fresh
+    # questions. Logits frozen at 0 (every edge on with p=0.5), no pruning, 50 steps x 10 q per run,
+    # at offsets no earlier run used (0-639 were). ~13,500 requests total. edgefx_ prefix keeps
+    # these out of analysis/learner_audit.py. Analyse: python analysis/edge_effects.py edgefx_fresh_
+    i=1; for off in 640 1140 1640; do
+      FREEZE_LOGITS=1 TRAIN_BATCHES=50 TRAIN_OFFSET=$off gsm8k_train edgefx_fresh_$i; i=$((i+1)); done ;;
+  llama_fixed)
+    # B2 (pre-registered in notes/10): Llama-3-8B-Instruct with FIX_CODE_FENCE=1, so the Programming
+    # Expert's code block is extracted properly instead of by lstrip. Accuracy (sas, mas), then 5
+    # shipped learner runs. "llamafix" tags keep the Block F tags intact. Needs the Kaggle endpoint
+    # in .env and a passing ./experiments/llama_smoke.sh. Analyse:
+    #   WEAK=llamafix python analysis/learner_audit.py
+    #   FIXED_EXTRACT=1 python analysis/mechanism_replicates.py instrument_logs/acc_llamafix_{mas,sas}_1
+    LLM=Meta-Llama-3-8B-Instruct FIX_CODE_FENCE=1 gsm8k_acc acc_llamafix_sas_1 sas
+    LLM=Meta-Llama-3-8B-Instruct FIX_CODE_FENCE=1 gsm8k_acc acc_llamafix_mas_1 mas
+    for i in 1 2 3 4 5; do LLM=Meta-Llama-3-8B-Instruct FIX_CODE_FENCE=1 gsm8k_train learner_llamafix_$i; done ;;
   long64)
     # Optional dose-response point: one 64-step run (prunes at 61 and 63), ~5,800 requests.
     # Single run => descriptive only (logit trajectory, within-run persistence). Pre-registered in notes/10.
@@ -217,6 +234,6 @@ case "${1:-all}" in
     for i in 1 2 3;     do ZERO_REWARD=1 gsm8k_train learner_regonly_$i; done
     for i in 1 2;       do humaneval_train learner_humaneval_$i; done
     SYNTHETIC_REWARD_EDGE=1 gsm8k_train learner_control_edge1 ;;
-  *) echo "usage: $0 {smoke|gsm8k|regonly|humaneval|control|control_more|control_alt|gsm8k_more|tier1|aqua_mas|aqua_mas_more|aqua_learner|long16|aqua_regonly|aqua_more|aqua_followup|long16_noreg|long16_more|long16_followup|gsm8k_acc_reps|weak_acc|weak_learner|weak_all|long64|all}   [LLM=<model>] [WEAK=<model>] [DRY=1]"; exit 1 ;;
+  *) echo "usage: $0 {smoke|gsm8k|regonly|humaneval|control|control_more|control_alt|gsm8k_more|tier1|aqua_mas|aqua_mas_more|aqua_learner|long16|aqua_regonly|aqua_more|aqua_followup|long16_noreg|long16_more|long16_followup|gsm8k_acc_reps|weak_acc|weak_learner|weak_all|edge_fresh|llama_fixed|long64|all}   [LLM=<model>] [WEAK=<model>] [DRY=1]"; exit 1 ;;
 esac
 echo "### COMPLETE $(date +%T)"

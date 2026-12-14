@@ -125,7 +125,11 @@ def _write_manifest(directory):
         "run_tag": CTX_RUN_TAG.get(),
         "argv": sys.argv,
         "cwd": os.getcwd(),
-        "env": {k: os.environ.get(k) for k in ("INSTRUMENT_DIR", "INSTRUMENT_MODEL", "PYTHONPATH")},
+        "env": {k: os.environ.get(k) for k in ("INSTRUMENT_DIR", "INSTRUMENT_MODEL", "PYTHONPATH",
+                                            # experiment switches, so each run records its condition
+                                            "TRAIN_BATCHES", "TRAIN_OFFSET", "FREEZE_LOGITS",
+                                            "ZERO_REWARD", "SYNTHETIC_REWARD_EDGE", "NO_REG", "LOGIT_DUMP",
+                                            "FIX_CODE_FENCE")},
         "compress_mode": compress_mode(),
         "git_commit": _git("rev-parse", "HEAD"),
         "git_branch": _git("rev-parse", "--abbrev-ref", "HEAD"),

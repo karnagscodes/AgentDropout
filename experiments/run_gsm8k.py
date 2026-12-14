@@ -90,6 +90,9 @@ async def main():
     dataset = gsm_data_process(dataset)
     train_dataset = JSONLReader.parse_file('datasets/gsm8k/train.jsonl')
     train_dataset = gsm_data_process(train_dataset)
+    # B1 (6 Dec 2026): TRAIN_OFFSET=n starts the training stream at question n, so a run can use
+    # questions no earlier run has seen. Unset/0 = shipped behaviour (questions 0, 1, 2, ...).
+    train_dataset = train_dataset[int(os.environ.get("TRAIN_OFFSET", "0")):]
 
     current_time = Time.instance().value or time.strftime("%Y-%m-%d-%H-%M-%S", time.localtime())
     Time.instance().value = current_time
@@ -344,7 +347,11 @@ async def main():
             if args.optimized_spatial or args.optimized_temporal:
                 optimizer.zero_grad()
                 total_loss.backward()
-                optimizer.step()
+                # B1: FREEZE_LOGITS=1 keeps every logit at its initial value (0 -> each edge on
+                # with p=0.5), turning training into a randomized edge experiment. Logits are
+                # still dumped each step. Unset = shipped behaviour.
+                if not os.environ.get("FREEZE_LOGITS"):
+                    optimizer.step()
                 instrument.dump_logits(graph, 'phase2', i_batch, utilities)
             if not graph.diff:
                 spatial_probs = torch.sigmoid(graph.spatial_logits)
@@ -366,7 +373,7 @@ async def main():
             print("Spatial masks:", graph.spatial_masks)
             print("Temporal logits:", graph.temporal_masks)
             
-            if (i_batch+1)%2 == 0 and i_batch >= _N_TRAIN-4 and i_batch < _N_TRAIN and (args.optimized_spatial or args.optimized_temporal):
+            if (i_batch+1)%2 == 0 and i_batch >= _N_TRAIN-4 and i_batch < _N_TRAIN and (args.optimized_spatial or args.optimized_temporal) and not os.environ.get("FREEZE_LOGITS"):
                 if not graph.diff:
                     spatial_masks, temporal_masks = graph.update_masks(args.pruning_rate)
                 else:

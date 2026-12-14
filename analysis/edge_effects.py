@@ -6,7 +6,8 @@ number of rounds (0-2) each of the 12 learnable spatial edges was on, with run x
 effects and heteroskedasticity-robust SEs, and report each edge's raw covariance with the reward
 (the quantity the REINFORCE update follows). Then we report where the shipped learner ranked the
 edge with the largest effect. Run from the repo root:
-    PYTHONPATH=. python analysis/edge_effects.py
+    PYTHONPATH=. python analysis/edge_effects.py                 # exploratory fit (6 Dec)
+    PYTHONPATH=. python analysis/edge_effects.py edgefx_fresh_   # B1 confirmation runs only
 """
 import json, sys, glob, os, collections, hashlib
 import numpy as np
@@ -22,6 +23,9 @@ def load(prefixes):
     for pre in prefixes:
         for d in sorted(glob.glob(f"instrument_logs/{pre}[0-9]*")):
             if not os.path.isdir(d): continue
+            # B1: runs launched with TRAIN_OFFSET=n start at training question n (manifest records it)
+            man = json.load(open(f"{d}/manifest.json")) if os.path.exists(f"{d}/manifest.json") else {}
+            offset = int((man.get("env") or {}).get("TRAIN_OFFSET") or 0)
             calls = [json.loads(l) for l in open(f"{d}/calls.jsonl")]
             role = {c["node_id"]: c["role"] for c in calls if not c["is_decision"]}
             on = collections.Counter((e["question_id"], e["sender_id"], e["receiver_id"])
@@ -33,7 +37,7 @@ def load(prefixes):
                 pot = [(s, t) for s, t in r["potential_spatial_edges"] if s != t]
                 names = [f"{abbr[role[s]]}->{abbr[role[t]]}" for s, t in pot]
                 for i, u in enumerate(r["utilities"]):
-                    q = order[r["batch"] * 10 + i]
+                    q = order[offset + r["batch"] * 10 + i]
                     X.append([on[(q, s, t)] for s, t in pot]); y.append(float(u)); strata.append((d, r["batch"]))
     return np.array(X, float), np.array(y), strata, names
 
@@ -58,6 +62,10 @@ def fit(prefixes, label):
         if not keep[k]: print(f"{n:7s} (no variation)"); continue
         print(f"{n:7s} {b[j]*100:+15.1f} pts [{(b[j]-1.96*se[j])*100:+.1f}, {(b[j]+1.96*se[j])*100:+.1f}] {cov[k]:+14.4f}")
         j += 1
+
+if len(sys.argv) > 1:   # e.g. `edge_effects.py edgefx_fresh_` (B1 confirmation): fit only these prefixes
+    fit(sys.argv[1:], "prefixes " + ", ".join(sys.argv[1:]))
+    sys.exit(0)
 
 fit(["learner_gsm8k_", "learner_long16_", "learner_long16noreg_", "learner_long64_"], "gpt-4o-mini GSM8K, all logged training")
 fit(["learner_gsm8k_"], "gpt-4o-mini GSM8K, shipped runs only")
