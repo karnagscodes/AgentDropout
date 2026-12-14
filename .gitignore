@@ -40,3 +40,8 @@ venv/
 
 # Built supplementary material (scripts/make_supplement.py)
 dist/
+
+# Private research notes and paper drafts: kept locally, not published in this fork
+notes/
+paper/
+paper_ieee_tai/
